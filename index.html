@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#191916">
+<meta name="referrer" content="no-referrer">
+<title>Stanmore Remote</title>
+<style>
+*{box-sizing:border-box}
+body{background:#191916;color:#faf5e7;margin:0;font:16px/1.45 system-ui}
+main{max-width:560px;margin:auto;padding:26px 16px 60px}
+header{border-bottom:2px solid #cfa970;padding:10px 0 18px;margin-bottom:20px}
+h1{font:italic bold 38px Georgia;margin:2px 0}
+small,h2{font:bold 12px system-ui;text-transform:uppercase;letter-spacing:2px;color:#eac38b}
+h2{margin:26px 0 10px}
+p,label,summary{font-size:14px;color:#cec9bc}
+section,details{background:#262621;border:1px solid #444237;padding:16px;border-radius:16px;margin:14px 0}
+button,input,a{font:inherit;color:inherit;border-radius:10px;border:1px solid #595647;min-height:46px;padding:10px 12px}
+button,a{background:#36352e;cursor:pointer;font-weight:600;text-decoration:none;text-align:center}
+button:active{transform:scale(.97)}
+.primary{background:#ebc38b;color:#201e19;border-color:transparent}
+input{width:100%;min-width:0;background:#171714;margin:6px 0;accent-color:#ebc38b}
+.row{display:flex;align-items:center;gap:8px;margin-top:8px}
+.row>*{flex:1;min-width:0}
+.row .short{flex:0 0 auto}
+#msg{color:#f6d69f;min-height:2.8em;margin:14px 0;overflow-wrap:anywhere}
+#saved button:first-child{text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+summary{cursor:pointer}
+[hidden]{display:none}
+</style>
+<main>
+<header><small>Wi-Fi remote &nbsp; / &nbsp; II Voice</small><h1>Stanmore</h1></header>
+<details id="settings" open>
+<summary>Speaker settings</summary>
+<label>Speaker IP on your home Wi-Fi
+<input id="ip" inputmode="decimal" placeholder="Private IPv4 address" autocomplete="off"></label>
+<div class="row"><button id="check">Test connection</button><a id="status" target="_blank" rel="noopener" hidden>View status</a></div>
+<p>Allow local network access in Chrome. View status opens the speaker’s raw response in a new tab.</p>
+</details>
+<section>
+<label for="url">Audio stream or YouTube playlist</label>
+<input id="url" type="url" placeholder="Paste a link" autocomplete="off">
+<p id="hint">Use a direct MP3 or internet radio link for Wi-Fi playback.</p>
+<div class="row"><button class="primary" id="play">Play on Wi-Fi</button><button id="save">Save link</button></div>
+</section>
+<p role="status" id="msg">Connect to the same Wi-Fi as your speaker.</p>
+<a id="manual" hidden target="_blank" rel="noopener">Send in new tab</a>
+<div class="row"><button data-cmd="onepause">Pause / resume</button><button data-cmd="stop">Stop</button></div>
+<section>
+<label for="volume">Set volume &nbsp; <output id="level">20%</output></label>
+<div class="row"><input id="volume" type="range" value="20" max="100"><button class="short" id="apply">Apply</button></div>
+</section>
+<h2>Internet radio</h2>
+<div id="radio"></div>
+<h2>Saved links</h2>
+<div id="saved"></div>
+<p>Settings and saved links stay in this browser. The speaker does not report playback results to this page. Only use trusted streams.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const ip = $('ip'), url = $('url'), msg = $('msg');
+let saved = [];
+try {
+  ip.value = localStorage.getItem('speaker') || '';
+  saved = JSON.parse(localStorage.getItem('links') || '[]');
+} catch {}
+function address(command) {
+  const host = ip.value.trim();
+  if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) ||
+      !/^\d+(\.\d+){3}$/.test(host) ||
+      host.split('.').some(n => Number(n)>255 || String(Number(n))!==n)) return null;
+  return 'http://'+host+'/httpapi.asp?command='+encodeURIComponent(command);
+}
+function updateIP() {
+  const status = address('getPlayerStatus');
+  $('status').hidden = !status;
+  $('status').href = status || '';
+  $('manual').hidden = true;
+  try {localStorage.setItem('speaker',status ? ip.value.trim() : '')} catch {}
+}
+ip.oninput = updateIP;
+updateIP();
+$('settings').open = !address('getPlayerStatus');
+let request = 0;
+async function send(command) {
+  const endpoint = address(command);
+  if (!endpoint) {
+    $('settings').open = true;
+    ip.focus();
+    msg.textContent = 'Enter the speaker’s private IPv4 address first.';
+    return;
+  }
+  const id = ++request;
+  $('manual').hidden = true;
+  msg.textContent = 'Contacting speaker…';
+  try {
+    await fetch(endpoint,{mode:'no-cors',credentials:'omit',cache:'no-store',
+      targetAddressSpace:'local',signal:AbortSignal.timeout(9000)});
+    if (id===request) msg.textContent = command==='getPlayerStatus'
+      ? 'Received a network response. Tap View status to verify the speaker.'
+      : 'Command sent. Check the speaker for playback.';
+  } catch {
+    if (id!==request) return;
+    msg.textContent = 'Could not confirm delivery. Check Wi-Fi and Chrome permissions. You can retry in a new tab.';
+    $('manual').href = endpoint;
+    $('manual').hidden = false;
+  }
+}
+$('check').onclick = () => send('getPlayerStatus');
+for (const b of document.querySelectorAll('[data-cmd]'))
+  b.onclick = () => send('setPlayerCmd:'+b.dataset.cmd);
+$('volume').oninput = () => $('level').textContent = $('volume').value+'%';
+$('apply').onclick = () => send('setPlayerCmd:vol:'+$('volume').value);
+function parseLink(value) {
+  try {
+    const u = new URL(value.trim());
+    if (!['http:','https:'].includes(u.protocol) || u.username || u.password) return;
+    const youtube = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(u.hostname);
+    return {href:u.href,youtube,host:u.hostname};
+  } catch {}
+}
+function describe() {
+  const yt = parseLink(url.value)?.youtube;
+  $('play').textContent = yt ? 'Open YouTube' : 'Play on Wi-Fi';
+  $('hint').textContent = yt
+    ? 'YouTube plays on your phone. Pair the Marshall over Bluetooth first. Wi-Fi controls below apply to direct streams.'
+    : 'Use a direct MP3 or internet radio link for Wi-Fi playback.';
+  $('manual').hidden = true;
+}
+url.oninput = describe;
+function play(value) {
+  const link = parseLink(value);
+  if (!link) {msg.textContent = 'Paste a valid HTTP or HTTPS link.'; return}
+  if (link.youtube) {location.assign(link.href); return}
+  send('setPlayerCmd:play:'+link.href);
+}
+$('play').onclick = () => play(url.value);
+function button(label, action) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = action;
+  return b;
+}
+for (const [name,link] of [
+  ['Radio Paradise','http://stream.radioparadise.com/mp3-128'],
+  ['Groove Salad','http://ice1.somafm.com/groovesalad-128-mp3'],
+  ['Drone Zone','http://ice1.somafm.com/dronezone-128-mp3']
+]) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.append(button('▶  '+name,()=>{url.value=link;describe();play(link)}));
+  $('radio').append(row);
+}
+function render() {
+  $('saved').textContent = saved.length ? '' : 'No saved links yet.';
+  saved.forEach(({name,href},i)=>{
+    const row = document.createElement('div');
+    row.className = 'row';
+    const remove = button('Remove',()=>{saved.splice(i,1);persist()});
+    remove.className = 'short';
+    row.append(button(name,()=>{url.value=href;describe();url.focus()}),remove);
+    $('saved').append(row);
+  });
+}
+function persist() {
+  try {localStorage.setItem('links',JSON.stringify(saved));msg.textContent='Saved links updated.'}
+  catch {msg.textContent='Browser storage unavailable. Changes are temporary.'}
+  render();
+}
+$('save').onclick = () => {
+  const link = parseLink(url.value);
+  if (!link) {msg.textContent='Paste a valid link first.';return}
+  const name = prompt('Name this link',link.host)?.trim();
+  if (!name) return;
+  saved = [{name,href:link.href},...saved.filter(item=>item.href!==link.href)];
+  persist();
+};
+render();
+if ('serviceWorker' in navigator && location.protocol==='https:')
+  navigator.serviceWorker.register('./sw.js').catch(()=>{});
+</script>
+</html>
